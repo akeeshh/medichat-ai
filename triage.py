@@ -273,6 +273,18 @@ def emergency(text, previous=""):
     if any(contains(current, t) for t in EMERGENCY_KEYWORDS):
         return True
     combined = normalize(previous) + " " + current
+    if re.search(r"\b(pregnant|pregnancy)\b", combined) and any(
+        cue in current for cue in ("severe headache", "blurry vision", "blurred vision")
+    ):
+        return True
+    young_infant = re.search(
+        r"\b(?:newborn|(?:[1-9]|1[0-2]) weeks? old|[12] months? old|under (?:3|three) months)\b",
+        combined,
+    )
+    if young_infant and re.search(
+        r"\bfever\b|\b(?:3[89]|4[0-3])(?:\.\d+)?\s*°?\s*c?\b", current
+    ):
+        return True
     for cluster in EMERGENCY_SYMPTOM_CLUSTERS:
 
         def matches(group):

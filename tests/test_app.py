@@ -164,3 +164,35 @@ def test_online_journey(monkeypatch):
 def test_missing_ai_no_fake_response():
     with pytest.raises(database.Notice):
         clients.ask("Question")
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "I am pregnant and have a severe headache",
+        "My 6-week-old baby has a temperature of 38.5 C",
+        "My newborn has a fever",
+    ],
+)
+def test_offline_alerts(phrase):
+    assert triage.emergency(phrase)
+
+
+def test_review_is_opt_in_and_labelled(monkeypatch):
+    monkeypatch.setattr(clients, "providers", lambda: ["OpenAI", "Anthropic"])
+    monkeypatch.setattr(clients, "setting", lambda key, default: default)
+    calls = []
+
+    def fake(name, *args, review_model=None):
+        calls.append(name)
+        if name == "Anthropic":
+            raise TimeoutError()
+        return "review" if review_model else "primary"
+
+    monkeypatch.setattr(clients, "complete", fake)
+    assert "verify_text" not in clients.ask("question")
+    assert calls == ["OpenAI"]
+    reviewed = clients.ask("question", review=True)
+    assert reviewed["content"] == "primary"
+    assert "same provider, separate model" in reviewed["verify_text"]
+    assert "review" in reviewed["verify_text"]

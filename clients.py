@@ -27,7 +27,7 @@ def client(name):
     return Client(api_key=setting(KEYS[name]), timeout=55, max_retries=0)
 
 
-def complete(name, system, query, image):
+def complete(name, system, query, image, *, review_model=None):
     api = client(name)
     encoded = b64encode(image).decode() if image else ""
     if name == "Anthropic":
@@ -59,6 +59,8 @@ def complete(name, system, query, image):
         model = setting("OPENAI_MODEL", "gpt-6.1-terra-healthcare")
         if image:
             model = setting("OPENAI_VISION_MODEL", model)
+        if review_model:
+            model = review_model
         content = [dict(type="input_text", text=query)]
         if image:
             content.append(
@@ -79,6 +81,8 @@ def complete(name, system, query, image):
         try:
             result = api.responses.create(model=model, **request)
         except (NotFoundError, PermissionDeniedError):
+            if review_model:
+                raise
             result = api.responses.create(model="gpt-6.1-terra", **request)
         return (
             re.sub(r"(?m)^:::.*$", "", result.output_text).strip()
@@ -145,6 +149,30 @@ def ask(query, language="English", image=None, review=False, task=""):
                     break
             except Exception:
                 continue
+        else:
+            # Never present a same-vendor review as independent clinical advice.
+            alternate = setting("OPENAI_REVIEW_MODEL", "gpt-6.2-sol-healthcare")
+            primary = setting("OPENAI_MODEL", "gpt-6.1-terra-healthcare")
+            vision = setting("OPENAI_VISION_MODEL", primary)
+            if (
+                provider == "OpenAI"
+                and alternate
+                and alternate not in {primary, vision, "gpt-6.1-terra"}
+            ):
+                try:
+                    note = complete(
+                        "OpenAI",
+                        system + "\n" + REVIEW,
+                        query + "\nProposed answer:\n" + answer,
+                        image,
+                        review_model=alternate,
+                    )
+                except Exception:
+                    note = ""
+                if note:
+                    response["verify_text"] = (
+                        f"OpenAI · {alternate} · same provider, separate model\n{note}"
+                    )
     return response
 
 

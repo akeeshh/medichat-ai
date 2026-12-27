@@ -15,6 +15,8 @@ from ui import S, exports, go, heading, hero, now, text
 
 
 def new_chat():
+    if S.get("pending_chat"):
+        go("chat")
     for k in (
         "thread",
         "draft",
@@ -32,6 +34,8 @@ def new_chat():
 
 
 def open_chat(item):
+    if S.get("pending_chat"):
+        go("chat")
     S.thread = item["id"]
     S.messages = item["messages"]
     S.compose_id = new_id()
@@ -273,6 +277,11 @@ def conversation(store):
             st.rerun()
         except Exception:
             st.warning("Not saved. Retry or download your conversation before leaving.")
+            if st.button("Discard unsaved exchange"):
+                S.messages = S.messages[:-2]
+                S.pop("pending_chat", None)
+                S.pop("chat_attachment", None)
+                st.rerun()
             if st.button("Retry save"):
                 st.rerun()
     with st.expander("Visit summary & downloads"):
@@ -332,9 +341,12 @@ def composer(store):
                 "Include my health profile, recent record summaries and past questions",
                 S.get("personalise", False),
             )
-            if len(clients.providers()) > 1 and enabled("ENABLE_DUAL_REVIEW", True):
+            if (
+                len(clients.providers()) > 1 or "OpenAI" in clients.providers()
+            ) and enabled("ENABLE_DUAL_REVIEW", True):
                 S.review = st.checkbox(
-                    "Ask a second provider to review the answer", S.get("review", False)
+                    "Request a second AI review (another provider or a separate OpenAI model)",
+                    S.get("review", False),
                 )
             if enabled("ENABLE_RAG"):
                 S.use_search = st.checkbox(
