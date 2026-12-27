@@ -1,30 +1,220 @@
-import os
-import streamlit as st
-from groq import Groq
-try:
-    from anthropic import Anthropic
-    ANTHROPIC_AVAILABLE = True
-except ImportError:
-    ANTHROPIC_AVAILABLE = False
+"""Provider fallback. A failed or partial answer never becomes chat history."""
 
-def _safe_secret(name, default=None):
+import re
+from base64 import b64encode
+
+from database import Notice, setting
+from prompts import REVIEW, SYSTEM
+
+KEYS = {
+    "OpenAI": "OPENAI_API_KEY",
+    "Anthropic": "ANTHROPIC_API_KEY",
+    "Groq": "GROQ_API_KEY",
+}
+
+
+def providers():
+    return [name for name, key in KEYS.items() if setting(key)]
+
+
+def client(name):
+    if name == "OpenAI":
+        from openai import OpenAI as Client
+    elif name == "Groq":
+        from groq import Groq as Client
+    else:
+        from anthropic import Anthropic as Client
+    return Client(api_key=setting(KEYS[name]), timeout=55, max_retries=0)
+
+
+def complete(name, system, query, image):
+    api = client(name)
+    encoded = b64encode(image).decode() if image else ""
+    if name == "Anthropic":
+        content = [{"type": "text", "text": query}]
+        if image:
+            content.insert(
+                0,
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": encoded,
+                    },
+                },
+            )
+        result = api.messages.create(
+            model=setting("CLAUDE_MODEL", "claude-haiku-4-5"),
+            system=system,
+            messages=[dict(role="user", content=content)],
+            max_tokens=2400,
+        )
+        if result.stop_reason != "end_turn":
+            return ""
+        return "\n".join(
+            part.text for part in result.content if part.type == "text"
+        ).strip()
+    if name == "OpenAI":
+        model = setting("OPENAI_MODEL", "gpt-6.1-terra-healthcare")
+        if image:
+            model = setting("OPENAI_VISION_MODEL", model)
+        content = [dict(type="input_text", text=query)]
+        if image:
+            content.append(
+                dict(
+                    type="input_image",
+                    image_url="data:image/jpeg;base64," + encoded,
+                    detail="high",
+                )
+            )
+        request = dict(
+            store=False,
+            instructions=system,
+            input=[dict(role="user", content=content)],
+            max_output_tokens=3000,
+        )
+        from openai import NotFoundError, PermissionDeniedError
+
+        try:
+            result = api.responses.create(model=model, **request)
+        except (NotFoundError, PermissionDeniedError):
+            result = api.responses.create(model="gpt-6.1-terra", **request)
+        return (
+            re.sub(r"(?m)^:::.*$", "", result.output_text).strip()
+            if result.status == "completed"
+            else ""
+        )
+    model = (
+        setting("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
+        if image
+        else setting("GROQ_MODEL", "llama-3.3-70b-versatile")
+    )
+    content = query
+    if image:
+        content = [
+            dict(type="text", text=query),
+            dict(
+                type="image_url", image_url={"url": "data:image/jpeg;base64," + encoded}
+            ),
+        ]
+    choice = api.chat.completions.create(
+        model=model,
+        messages=[
+            dict(role="system", content=system),
+            dict(role="user", content=content),
+        ],
+        max_tokens=2400,
+    ).choices[0]
+    return (
+        (choice.message.content or "").strip() if choice.finish_reason == "stop" else ""
+    )
+
+
+def ask(query, language="English", image=None, review=False, task=""):
+    system = SYSTEM + "\n" + task + "\nReply in " + language + "."
+    offered = providers()
+    for provider in offered:
+        try:
+            answer = complete(provider, system, query, image)
+        except Exception:
+            continue
+        if answer:
+            break
+    else:
+        raise Notice(
+            "No complete AI reply was received. Your draft is still here. Try again later."
+            if offered
+            else "AI is offline. Connect a provider to enable this feature."
+        )
+    response = dict(role="assistant", content=answer, engine=provider)
+    if review:
+        response["verify_text"] = "Second opinion unavailable."
+        for other in offered:
+            if other == provider:
+                continue
+            try:
+                note = complete(
+                    other,
+                    system + "\n" + REVIEW,
+                    query + "\nProposed answer:\n" + answer,
+                    image,
+                )
+                if note:
+                    response["verify_text"] = other + " · " + note
+                    break
+            except Exception:
+                continue
+    return response
+
+
+def transcribe(data):
+    for name, model in [
+        ("Groq", "whisper-large-v3-turbo"),
+        ("OpenAI", "gpt-4o-mini-transcribe"),
+    ]:
+        if name in providers():
+            try:
+                text = (
+                    client(name)
+                    .audio.transcriptions.create(
+                        file=("note.wav", data, "audio/wav"), model=model
+                    )
+                    .text.strip()
+                )
+                if text:
+                    return text[:4000]
+            except Exception:
+                continue
+    raise Notice(
+        "Could not transcribe this recording. Try recording again or type your message."
+    )
+
+
+TRUSTED = [
+    "healthdirect.gov.au",
+    "health.gov.au",
+    "tga.gov.au",
+    "pregnancybirthbaby.org.au",
+    "nhs.uk",
+    "who.int",
+    "cdc.gov",
+    "medlineplus.gov",
+]
+
+
+def reference_search(topic):
+    """Search only a separate, explicit topic. No patient or conversation context."""
+    import re
+    from urllib.parse import urlsplit
+
     try:
-        return st.secrets[name]
+        result = client("OpenAI").responses.create(
+            model=setting("SEARCH_MODEL", "gpt-6.1-terra"),
+            store=False,
+            input=topic,
+            tools=[dict(type="web_search", filters={"allowed_domains": TRUSTED})],
+            tool_choice="required",
+            max_output_tokens=2200,
+            instructions="Find current public patient information for this topic. Prefer Australian sources. Give a short general educational overview under 130 words with inline source citations. Never diagnose or recommend dosing.",
+        )
+        sources = {}
+        for block in result.output:
+            for part in getattr(block, "content", []) or []:
+                for a in getattr(part, "annotations", []) or []:
+                    if a.type == "url_citation":
+                        parsed = urlsplit(a.url)
+                        if parsed.scheme == "https" and any(
+                            parsed.hostname == d or parsed.hostname.endswith("." + d)
+                            for d in TRUSTED
+                        ):
+                            sources[a.url] = a.title
+        if result.status == "completed" and sources and result.output_text:
+            return re.sub(
+                r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", result.output_text
+            ), sources
     except Exception:
-        return default
-
-GROQ_API_KEY = _safe_secret("GROQ_API_KEY", os.environ.get("GROQ_API_KEY", ""))
-GROQ_ACTIVE = bool(GROQ_API_KEY)
-groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_ACTIVE else None
-
-ANTHROPIC_API_KEY = _safe_secret("ANTHROPIC_API_KEY", os.environ.get("ANTHROPIC_API_KEY", ""))
-CLAUDE_MODEL = "claude-haiku-4-5"
-anthropic_client = None
-if ANTHROPIC_AVAILABLE and ANTHROPIC_API_KEY:
-    try:
-        anthropic_client = Anthropic(api_key=ANTHROPIC_API_KEY)
-    except Exception as e:
-        print("Anthropic init failed:", e)
-        anthropic_client = None
-
-CLAUDE_ACTIVE = anthropic_client is not None
+        pass
+    raise Notice(
+        "No verified links were returned. Please try another topic or use the direct links."
+    )

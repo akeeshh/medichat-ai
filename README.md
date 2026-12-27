@@ -1,99 +1,60 @@
-# 🏥 MediChat AI
+# MediChat AI
 
-> An AI health companion that lets patients chat in plain language, upload medical PDFs, images and prescriptions, log vitals, sync their calendar, and get personalised guidance that adapts as they use it.
-
-A solo project, designed and built end to end by **Ahkeeshan Sarvananthan**.
-
-![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![Streamlit](https://img.shields.io/badge/Streamlit-1.50-FF4B4B?logo=streamlit&logoColor=white)
-![RAG](https://img.shields.io/badge/RAG-FAISS%20%2B%20MiniLM-4B8BBE)
-![Vision](https://img.shields.io/badge/Multimodal-Vision%20%2B%20OCR-6E40C9)
-
----
-
-## What MediChat does
-
-- **Natural-language chat** about symptoms, conditions, medications and general health questions, with retrieval over real medical literature.
-- **Multimodal uploads** for medical PDFs (lab reports, specialist letters), images (scans, photos) and handwritten prescriptions. The uploaded image is shown inline in the conversation and embedded into every exported PDF.
-- **Vision AI** for chest X-rays, skin lesions and scans. It gives a localised reading (which lung, which zone), a structured differential that includes serious but treatable causes, and concrete next steps. You tap Analyze on the Home page, the chat opens instantly with the image and a thinking spinner, and the structured analysis streams in.
-- **Prescription Reader** with OCR-grade transcription of handwritten scripts. It detects multiple medications per script (for example Augmentin, Enzoflam, Pan-D and advice items), expands medical Latin (BD, TDS, mane, nocte, Mitte), maps Australian PBS brands to generics, grades per-field confidence, cross-checks against a known-drug list, and falls back through a provider chain when the lead model refuses or hallucinates.
-- **Health Records** where every uploaded report becomes a searchable record with an AI-generated summary, plus View document and View AI summary options. Records persist across chats and feed back into replies.
-- **Symptoms Checker**, a guided multi-step assessment that produces a shareable Doctor Visit Summary PDF.
-- **Health Overview** with daily vitals (sleep, water, steps, heart rate, mood), 7-day sparkline trends, and tighter clinical thresholds (100 BPM reads "High" not "Normal", 90 to 99 reads "Elevated"). A today-vs-yesterday comparator shows red warning chips when heart rate jumps by 20 bpm or more, sleep drops by 2 hours or more, activity collapses, or hydration crashes.
-- **AI Insights**: auto-detected health trends, care gaps, family-risk reminders, and personalised observations grounded in your logged data.
-- **Adaptive Memory** that auto-extracts allergies, medications, conditions, symptoms and appointments from chat and quietly adds them to your profile. Past chats are embedded so MediChat can recall "you asked about this last month", and its response style adapts to your message length and thumbs feedback.
-- **Calendar Sync**: paste your Google, Apple or Outlook calendar ICS URL once and MediChat keeps your upcoming health appointments in sync automatically.
-- **Second Opinion**, an optional pass where a different frontier model reviews the first model's answer before it ships.
-- **PDF exports** (Conversation Export, Doctor Visit Summary, Patient Medical Record), each with a polished branded header, tinted chat bubbles, embedded images and page numbers. Timestamps use the viewer's local time.
-- **A true mobile app experience.** On phone-sized screens MediChat switches into a dedicated mobile mode with server-rendered mobile layouts: a gradient home hero with your avatar and the date, a bottom tab bar (Home, Chats, Check, Records) plus a More sheet covering every other destination, icon-only composer controls, indigo message bubbles, 2x2 tile grids, and thumb-sized touch targets throughout. Desktop renders its own full layout, untouched.
-- **Seamless navigation.** Every page change goes behind an opaque branded loading veil that lifts only when the next page has fully finished rendering, so you never see half-rendered or ghosting pages, on desktop or mobile.
-- **Consistent light theme on every device.** The design system is locked to light mode, so a phone in dark mode gets the same crisp interface instead of a broken auto-dark flip.
-
-## Tech stack
-
-| Layer | Technology |
-|-------|-----------|
-| Frontend / runtime | Streamlit 1.50 |
-| AI backends (text, in order) | OpenAI GPT-4o-mini, then Anthropic Claude Haiku 4.5, then Groq Llama-3.3 |
-| Vision (X-ray and image analysis) | OpenAI GPT-4o (`detail: "high"`), then Claude vision, then Groq Llama-4 Scout |
-| Prescription OCR | OpenAI GPT-4o, then Claude vision, then Groq Llama-4 Scout (with refusal and hallucination guards) |
-| Retrieval (RAG) | sentence-transformers (`all-MiniLM-L6-v2`) and FAISS |
-| Knowledge sources | 25,000 documents: about 12,500 PubMed research abstracts (`qiaojin/PubMedQA`, `pqa_artificial`) and about 12,500 MedDialog doctor-patient dialogues |
-| Persistence | Firebase Firestore (per-user profile, chats, records, settings) |
-| Caching | Short-TTL per-user memoization on hot Firestore reads |
-| Calendar import | iCalendar (ICS) parser for Google, Apple and Outlook |
-| Voice input | `streamlit-mic-recorder` and Groq Whisper, auto-transcribe on stop |
-| PDF generation | fpdf2 with embedded brand logo and uploaded images |
-| PDF reading | pypdf |
-| Image preprocessing | Pillow (autocontrast, sharpness, 2048px max for handwriting) |
-| Mobile shell | Viewport-flagged mobile mode (`?m=1`) with server-rendered mobile layouts, bottom tab bar and More sheet |
-| Page transitions | Opaque navigation curtain driven by Streamlit's script-state signal, settle-detected reveal |
-| Theming | Locked light theme via `.streamlit/config.toml` (overrides OS dark mode) |
-| Language | Python 3.11+ |
-| Deployment | Streamlit Cloud |
-
-## Latest updates (July 2026)
-
-- Complete mobile redesign: dedicated mobile mode, bottom tab navigation, gradient home hero, compact stats strips, native messenger-style chat composer.
-- Navigation curtain for ghost-free page transitions on both desktop and mobile.
-- Locked light theme across all devices.
-- Prescription Reader hardening: multi-medication scripts, refusal and hallucination guards, live-upload priority.
-- Health Overview clinical thresholds tightened plus today-vs-yesterday trend warnings.
-- Security hardening: admin access now requires a configured secret, with no fallback in source.
+A Streamlit health companion by Ahkeeshan Sarvananthan. Keep visit notes, discuss general health questions, organise appointments and records, and share selected information with people you trust.
 
 ## Run locally
 
-```bash
-pip install -r requirements.txt
+Use Python 3.11 or 3.12 in a virtual environment.
 
-# Add your secrets at .streamlit/secrets.toml (see secrets.toml.example)
+```sh
+python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-`.streamlit/secrets.toml` is gitignored, so your API keys are never committed.
+Without credentials the app is a temporary guest journal. Refreshing ends a session. Guest data is cleared on sign-in. Export before leaving.
 
-Required secret keys:
+### Optional configuration
+
+Place secrets in the ignored file `.streamlit/secrets.toml` or the deployment's secret manager. Never commit credentials. Provider keys are independent. Configure only providers you trust to process the supplied information.
 
 ```toml
-OPENAI_API_KEY     = "sk-..."
-ANTHROPIC_API_KEY  = "sk-ant-..."
-GROQ_API_KEY       = "gsk_..."
-PROFILE_SALT       = "<random-32-byte-hex>"
-ADMIN_PASSWORD     = "<strong-password>"   # admin portal stays disabled if unset
-
-[firebase_service_account]
-# Paste your Firebase Admin SDK service account JSON here
+OPENAI_API_KEY = ""
+ANTHROPIC_API_KEY = ""
+GROQ_API_KEY = ""
+OPENAI_MODEL = "gpt-6.1-terra-healthcare"
+OPENAI_VISION_MODEL = "gpt-6.1-terra-healthcare"
+SEARCH_MODEL = "gpt-6.1-terra"
+ENABLE_DUAL_REVIEW = true
+ENABLE_RAG = false
+PROFILE_SALT = ""
+# [firebase]
+# Add the fields from a private Firebase service account here.
 ```
 
-## Note
+- Chat, PDF explanations, image discussion, prescription transcription and visit summaries use OpenAI, Anthropic or Groq in that order. The OpenAI Responses API requests `store=False` and falls back to GPT-6.1 Terra on model access errors. Provider retention policies still apply. Voice transcription uses Groq or OpenAI. A second provider can review a response when enabled by the patient.
+- In Health library, an explicit topic search uses OpenAI web search limited to public health domains. History, uploaded documents and profile data are excluded from library requests. Static links work offline from the AI service.
+- To enable legacy semantic search, install `requirements-search.txt`, set `ENABLE_RAG=true` and opt in within chat. Initial use downloads MiniLM and builds a FAISS index from available PubMedQA and MedDialog rows. This optional corpus includes dialogue examples and is not a guideline database. No substitute citations are generated if retrieval fails.
+- Firebase enables persistent profiles. Both `[firebase]` and `[firebase_service_account]` are accepted. Keep the existing private PROFILE_SALT unchanged. If absent, the app creates a random installation salt in medichat_config/identity on first account use and checks for legacy IDs. Old PIN hashes upgrade after successful login. Require server-only Firestore access and deny direct client access. Use a separate project for testing.
+- Existing conversation and profile data are read in place. New uploads use separate records documents. Full files are retained up to 600 KB. Larger files up to 8 MB store notes and extracted text only. For non-Latin scripts use the UTF-8 text export. PDF fonts have limited character coverage.
+- Calendar sync is user-triggered. Import an ICS file or refresh an approved HTTPS feed. To allow a specific additional calendar host, set CALENDAR_HOSTS to a comma-separated list of trusted hostnames. Recurring series import the first instance only.
+- Mobile navigation uses Home, Chats, Check, Records and More. Choose AI language and edit remembered facts in Profile & settings. Memory is confirmed by the user. Personalisation and second opinions are off until selected. New Care Circle connections grant no categories by default.
+- Account email addresses are identifiers, not verified identities. Confirm people independently before sharing. Review authentication, service permissions, provider agreements, privacy obligations, usage quotas and clinical safety before handling real patient data.
 
-MediChat is a personal project I built during my Master of Information Technology. It is not a registered medical device and is not a substitute for professional medical advice, diagnosis or treatment. Always consult a qualified healthcare professional. In an emergency call 000 (AU), 911 (US) or 112 (EU).
+## Verification
 
-## Author
+```sh
+python -m pip install pytest
+python -m pytest -q
+# For the additional integration test, run a local Firestore emulator on port 8964.
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8964 python -m pytest -q
+```
 
-Designed and built solo by **Ahkeeshan Sarvananthan**.
+Tests use synthetic data. The integration test uses a demo project and requires the localhost emulator. UI checks cover routing and guest history. Check mobile breakpoints and any configured external providers separately before release.
 
-- GitHub: [@akeeshh](https://github.com/akeeshh)
-- LinkedIn: [linkedin.com/in/akeeshh](https://linkedin.com/in/akeeshh)
+## Limits
 
-© 2026 Ahkeeshan Sarvananthan. All rights reserved.
+This is an educational project. It cannot diagnose, prescribe, interpret scans definitively or rule out emergencies. Emergency alerts use limited English text patterns and can miss symptoms or over-trigger. Verify all reports and medication information with a qualified professional. For an emergency call 000 in Australia or your local emergency number.
+
+Manrope and Source Sans 3 are distributed with their licenses under assets/fonts.
+
+© 2026 Ahkeeshan Sarvananthan.

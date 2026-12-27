@@ -31,3 +31,7 @@ Thumbs.db
 
 # Python bytecode caches anywhere
 *.pyc
+
+.venv/
+.pytest_cache/
+.ruff_cache/
