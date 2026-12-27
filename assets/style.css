@@ -127,3 +127,22 @@ body,.stApp,.stApp p,.stApp button,.stApp label,.stApp input,.stApp textarea,.st
 .stApp .mobile-brand{margin-bottom:-16px}
 .stApp .top{font-size:14px}
 }
+/* The Community Cloud host draws a persistent footer outside our iframe. */
+@media(max-width:800px) {
+  .st-key-mobilebar{padding-bottom:calc(56px + env(safe-area-inset-bottom))}
+  .stMainBlockContainer{padding-bottom:calc(158px + env(safe-area-inset-bottom))}
+  .stMain{scroll-padding-bottom:135px}
+  .stApp .mobile-brand{margin-bottom:-27px}
+  .stApp .hero{padding:1rem 1.15rem 91px;background-size:auto 110px;background-position:bottom right -16px}
+  .stApp .hero h1{font-size:1.7rem}
+  .stApp .st-key-shortcuts button{min-height:92px}
+  .stApp .st-key-shortcuts button p{padding-top:6px;font-size:.98rem}
+  .stApp .st-key-mobilebar button{min-height:50px}
+  .stApp .st-key-mobilebar button[kind=secondary]{background:#fff}
+}
+@media(min-width:1251px) {
+  .stApp .st-key-shortcuts button p{padding-left:17px}
+}
+@media(min-width:801px) and (max-width:1250px) {
+  .stApp .st-key-shortcuts button p{padding-top:8px}
+}

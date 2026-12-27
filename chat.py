@@ -302,7 +302,7 @@ def composer(store):
             "Health question",
             key="q" + identifier,
             max_chars=4000,
-            placeholder="Ask MediChat a health question…"
+            placeholder="Ask a health question…"
             if online
             else "Add a symptom or note…",
             label_visibility="collapsed",
@@ -315,9 +315,7 @@ def composer(store):
             use_container_width=True,
         )
     if online:
-        st.caption(
-            "Sending shares this conversation and attached files with configured AI providers. AI can make mistakes."
-        )
+        st.caption("Chat and files go to AI providers. Check replies with a clinician.")
         with st.expander("Attach a report, image or voice note"):
             file = st.file_uploader(
                 "Files sent in chat are added to Records. Only files up to 600 KB are retained in full.",

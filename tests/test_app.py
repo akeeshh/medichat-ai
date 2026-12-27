@@ -139,3 +139,28 @@ def test_pin(monkeypatch):
     assert database.verify_pin("12345678", uid, hashed)
     assert not database.verify_pin("98765432", uid, hashed)
     assert not database.verify_pin("", uid, "")
+
+
+def test_online_journey(monkeypatch):
+    monkeypatch.setattr(clients, "providers", lambda: ["OpenAI", "Groq"])
+    calls = []
+
+    def answer(name, system, question, image):
+        calls.append((name, question))
+        return "Test response"
+
+    monkeypatch.setattr(clients, "complete", answer)
+    app = AppTest.from_file("app.py").run()
+    app.text_input[0].set_value("I am tired")
+    next(b for b in app.button if b.help == "Send").click().run()
+    assert not app.error and not app.exception and len(calls) == 1
+    assert "user_context" not in calls[0][1]
+    app.text_input[0].set_value("I can't breathe")
+    next(b for b in app.button if b.help == "Send").click().run()
+    assert app.session_state["messages"][-1]["urgent"]
+    assert len(calls) == 1
+
+
+def test_missing_ai_no_fake_response():
+    with pytest.raises(database.Notice):
+        clients.ask("Question")
