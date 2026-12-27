@@ -8,7 +8,9 @@ import streamlit as st
 import account
 import appointments
 import chat
+import evaluation
 import health
+import planner
 from database import Notice, Store, connection, new_id
 from ui import ASSETS, BRAND, S, go, reset
 
@@ -30,9 +32,11 @@ PAGES = {
     ),
     "medications": ("Health history", "pill", health.medications),
     "appointments": ("Appointments", "calendar_month", appointments.page),
+    "visit": ("Visit planner", "assignment", planner.page),
     "library": ("Health library", "menu_book", health.library),
     "partners": ("Care circle", "group", account.circle),
     "settings": ("Profile & settings", "manage_accounts", account.settings),
+    "eval": ("Evaluation", "analytics", evaluation.page),
     "privacy": ("Privacy & help", "help", account.privacy),
 }
 
@@ -87,7 +91,11 @@ def main():
         + "</style>"
     )
     if "page" not in S:
-        requested = st.query_params.get("mode", "chat")
+        requested = (
+            "eval"
+            if st.query_params.get("admin")
+            else st.query_params.get("mode", "chat")
+        )
         S.page = requested if requested in PAGES else "chat"
     if st.query_params:
         st.query_params.clear()

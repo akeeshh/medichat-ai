@@ -7,10 +7,12 @@ import streamlit as st
 
 import clients
 import prompts
+import safety
+import triage
 from database import Notice, new_id
 from documents import inspect_file, record
 from triage import ASSESSMENT_STAGES, EMERGENCY_MESSAGE, emergency
-from ui import S, exports, go, heading, now, svg_icon, text
+from ui import S, drug_notice, exports, go, heading, now, svg_icon, text, urgency
 
 METRICS = {
     "sleep_hours": (
@@ -98,6 +100,8 @@ def snapshot(profile):
         )
         cards += f'<div class="metric"><small>{icon}{label}</small><div><strong>{value}</strong> <span>{unit}</span></div></div>'
     st.html('<div class="metrics">' + cards + "</div>")
+    for delta in changes(profile, now().date()):
+        st.warning(delta)
     if day.get("mood"):
         text("Mood · " + day["mood"])
 
@@ -170,8 +174,11 @@ def insights(store):
         "Compare your own measurements. Missing days are excluded from averages.",
     )
     days = (
-        st.segmented_control(
-            "Time range", [7, 14, 30], format_func=lambda d: f"{d} days", default=7
+        st.radio(
+            "Time range",
+            [7, 14, 30],
+            format_func=lambda d: f"{d} days",
+            horizontal=True,
         )
         or 7
     )
@@ -179,6 +186,14 @@ def insights(store):
     log = store.profile.get("daily_metrics", {})
     dates = [(today - timedelta(days=i)).isoformat() for i in reversed(range(days))]
     rows = {d: log[d] for d in dates if d in log}
+    reminders = insight_notes(store.profile, today)
+    if reminders:
+        with st.container(border=True):
+            st.subheader("Things to follow up")
+            for note in reminders:
+                text(note)
+            if st.button("Add visit questions"):
+                go("visit")
     if not rows:
         st.info("No measurements for this period yet.")
     else:
@@ -253,18 +268,25 @@ def medications(store):
         if st.form_submit_button("Save", type="primary"):
             if not entry[next(iter(fields))]:
                 raise Notice("Fill in the first field to save.")
-            store.edit(key, item.get("id") or new_id(), {**item, **entry})
+            store.edit(
+                key, item.get("id") or new_id(), {**item, **entry, "source": "manual"}
+            )
             S.pop("editing" + key, None)
             st.rerun()
     if item and st.button("Cancel edit"):
         S.pop("editing" + key, None)
         st.rerun()
+    if key == "medications":
+        drug_notice(safety.warnings(" ".join(r["name"] for r in rows), store.profile))
     with st.expander("Download medical record"):
         sections = [
             (name, describe(r, f), None)
             for k, (name, f) in LISTS.items()
             for r in store.profile.get(k, [])
         ]
+        for kind in ("conditions", "symptoms", "medications"):
+            if values := store.profile.get("patient_memory", {}).get(kind, []):
+                sections.append(("Reported " + kind, ", ".join(values), None))
         for r in store.entries("records"):
             sections.append((r["name"], r.get("summary", ""), None))
         for r in store.profile.get("appointments", []):
@@ -298,9 +320,13 @@ def assessment(store):
     idx = S.get("step", 0)
     if st.button("Start over", icon=":material/restart_alt:"):
         go("assessment", answers={}, step=0, report="", danger=False)
-    if S.get("danger"):
-        st.error(EMERGENCY_MESSAGE)
+    current = {s["key"]: answers[s["key"]] for s in stages[:idx] if s["key"] in answers}
+    rating = triage.assessment_score(current)
+    if S.get("danger") or (rating and rating["tier"] == 1):
+        urgency(triage.score(1, "A possible emergency warning sign was reported."))
         return
+    if rating and (idx == len(stages) or rating["tier"] <= 2):
+        urgency(rating)
     st.progress(idx / len(stages), text=f"{idx} of {len(stages)} completed")
     if idx < len(stages):
         stage = stages[idx]
@@ -326,7 +352,7 @@ def assessment(store):
             danger = (
                 key == "red_flags"
                 and (answer != "No red flags" or choice not in (None, "No red flags"))
-            ) or emergency(answer, " ".join(answers.values()))
+            ) or emergency(answer, " ".join(current.values()))
             answers[key] = answer
             go("assessment", step=idx + 1, danger=danger, report="")
     else:
@@ -334,8 +360,11 @@ def assessment(store):
             (stage["key"].replace("_", " ").title(), answers[stage["key"]], None)
             for stage in stages
         ]
+        if rating:
+            sections.insert(0, ("Urgency estimate", triage.describe(rating), None))
         for label, answer, _ in sections:
-            text(label + " · " + answer)
+            if label != "Urgency estimate":
+                text(label + " · " + answer)
         if clients.providers() and st.button("Send answers for an AI visit summary"):
             S.report = clients.ask(json.dumps(answers), S.language, task=prompts.VISIT)[
                 "content"
@@ -344,6 +373,8 @@ def assessment(store):
             text(S.report)
             sections.append(("AI draft", S.report, None))
         exports("Doctor visit", sections, "assessment")
+        if st.button("Prepare for a visit", icon=":material/assignment:"):
+            go("visit")
     if idx and st.button("Back"):
         go("assessment", step=idx - 1)
 
@@ -398,6 +429,15 @@ def records(store, rx=False):
                 height=155,
                 max_chars=10000,
             )
+            if notes and rx:
+                known = safety.match_prescription(notes)
+                if known:
+                    st.caption(
+                        "Names also in the reference list · "
+                        + ", ".join(known)
+                        + ". A match cannot confirm a transcription."
+                    )
+                drug_notice(safety.warnings(notes, store.profile))
             if st.button("Save to records", icon=":material/save:"):
                 if len(data) > 600000 and not (notes.strip() or extracted):
                     raise Notice("Add notes or choose a smaller file.")
@@ -497,3 +537,56 @@ def library(store):
         ("MedlinePlus", "https://medlineplus.gov/"),
     ]:
         st.link_button(label, url, icon=":material/open_in_new:")
+
+
+def changes(profile, today):
+    days = profile.get("daily_metrics", {})
+    current = days.get(today.isoformat(), {})
+    previous = days.get((today - timedelta(days=1)).isoformat(), {})
+    out = []
+    for key, threshold in (
+        ("heart_rate_resting", 20),
+        ("sleep_hours", 2),
+        ("steps", 5000),
+        ("water_glasses", 4),
+    ):
+        a, b = previous.get(key), current.get(key)
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            if a - b >= threshold or (
+                key == "heart_rate_resting" and b - a >= threshold
+            ):
+                label, unit = METRICS[key][:2]
+                out.append(
+                    f"{label} · {b - a:+g} {unit} compared with yesterday’s log. Check both entries."
+                )
+    pulse = current.get("heart_rate_resting")
+    if isinstance(pulse, (int, float)) and (pulse > 100 or pulse < 60):
+        out.append(
+            "Resting pulse is outside the typical adult reference range of 60–100 bpm. Age, fitness and medicines can affect it. Discuss unexpected readings with a clinician."
+        )
+    return out
+
+
+def insight_notes(profile, today):
+    notes = changes(profile, today)
+    if profile.get("family_history"):
+        notes.append("Ask your GP how your recorded family history affects screening.")
+    meds = profile.get("medications", [])
+    if any(not m.get("dose") or not m.get("frequency") for m in meds):
+        notes.append("Check missing medication doses or schedules with a pharmacist.")
+    if profile.get("appointments") and not any(
+        a["date"][:10] >= today.isoformat() for a in profile["appointments"]
+    ):
+        notes.append(
+            "No upcoming visit is recorded. Check whether a follow-up was requested."
+        )
+    if profile.get("daily_metrics"):
+        count = sum(
+            (today - timedelta(days=i)).isoformat() in profile["daily_metrics"]
+            for i in range(7)
+        )
+        if count < 4:
+            notes.append(
+                f"Measurements recorded on {count} of the last 7 days. More entries would help show a pattern."
+            )
+    return notes

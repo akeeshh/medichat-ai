@@ -72,3 +72,41 @@ def test_accounts(monkeypatch):
         database.authenticate(db, users[0], "217594")
     db.recursive_delete(store.ref)
     assert not store.ref.get().exists
+
+
+@pytest.mark.skipif(
+    os.getenv("FIRESTORE_EMULATOR_HOST") != "127.0.0.1:8964",
+    reason="Requires local emulator",
+)
+def test_atomic_exchange():
+    import memory
+
+    db = firestore.Client(project="demo-medichat", credentials=AnonymousCredentials())
+    uid = uuid4().hex
+    ref = db.collection("medichat_profiles").document(uid)
+    ref.create(dict(name="Test"))
+    store = database.Store({}, db, uid)
+    item = {
+        "last_exchange": "turn1",
+        "messages": [
+            {"role": "user", "content": "I have asthma"},
+            {"role": "assistant", "content": "Test"},
+        ],
+        "message_count": 2,
+    }
+
+    def commit(p):
+        patch, added = memory.apply(
+            p, [dict(kind="conditions", value="asthma")], "thread", "2026-12-27"
+        )
+        return patch, dict(item, added=len(added))
+
+    store.save_exchange("thread", item, {"id": "doc", "name": "Synthetic"}, commit)
+    store.save_exchange("thread", item, None, commit)
+    restored = database.Store({}, db, uid)
+    assert len(memory.recall(restored.profile)) == 1
+    assert restored.read("conversations", "thread")["added"] == 1
+    assert restored.read("records", "doc")["name"] == "Synthetic"
+    with pytest.raises(database.Notice):
+        store.save_exchange("thread", dict(item, last_exchange="stale"), None, commit)
+    db.recursive_delete(ref)

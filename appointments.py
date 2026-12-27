@@ -1,4 +1,5 @@
 import hashlib
+import re
 from datetime import datetime, time
 from urllib.parse import urlsplit
 
@@ -7,7 +8,7 @@ import streamlit as st
 from icalendar import Calendar
 
 from database import Notice, new_id, setting
-from ui import go, heading, now, text
+from ui import S, go, heading, now, text
 
 DEFAULT_CALENDAR_KEYWORDS = [
     "doctor",
@@ -68,6 +69,7 @@ DEFAULT_CALENDAR_KEYWORDS = [
 
 
 def fetch(url):
+    url = re.sub(r"^webcal://", "https://", url, flags=re.I)
     parts = urlsplit(url)
     hosts = {
         "calendar.google.com",
@@ -78,7 +80,8 @@ def fetch(url):
     hosts.update(
         h.strip().lower() for h in setting("CALENDAR_HOSTS").split(",") if h.strip()
     )
-    if parts.scheme != "https" or parts.netloc.lower() not in hosts:
+    apple = re.fullmatch(r"(?:p[0-9]+-)?caldav\.icloud\.com", parts.netloc.lower())
+    if parts.scheme != "https" or (parts.netloc.lower() not in hosts and not apple):
         raise Notice("Use an approved HTTPS calendar provider or upload an ICS file.")
     data = bytearray()
     with requests.get(
@@ -180,25 +183,43 @@ def page(store):
                     ),
                 )
                 st.rerun()
-    with st.expander("Import or refresh calendar"):
-        file = st.file_uploader("iCalendar file", type=["ics"])
-        url = st.text_input("Or use a private HTTPS calendar link", type="password")
-        health = st.checkbox("Health events only", True)
-        st.caption(
-            "Imports individual events and the first instance of a recurring series. Reimport to refresh times."
-        )
-        if st.button("Import calendar"):
-            if not file and not url:
-                raise Notice("Choose a calendar first.")
-            events = import_events(
-                file.getvalue() if file else fetch(url), now().tzinfo, health
+    settings = store.profile.get("calendar_settings") or {}
+    saved = settings.get("ics_url", "")
+    if saved and due(settings, now()) and not S.get("calendar_attempt"):
+        S.calendar_attempt = True
+        sync(store, saved, settings.get("health", True), True)
+    with st.expander("Import or refresh calendar", expanded=bool(saved)):
+        if saved:
+            st.caption(
+                "Connected · Last checked "
+                + settings.get("last_sync_at", "Never")[:16].replace("T", " ")
             )
-            store.update(
-                lambda p: {
-                    "appointments": merge_events(p.get("appointments", []), events)
-                }
+            auto = st.toggle(
+                "Auto-refresh when I open Appointments",
+                value=settings.get("auto_sync", True),
             )
-            go("appointments", flash=f"Processed {len(events)} calendar events.")
+            if auto != settings.get("auto_sync", True):
+                store.patch(calendar_settings={**settings, "auto_sync": auto})
+                S.calendar_attempt = False
+                st.rerun()
+            if st.button("Refresh now"):
+                sync(store, saved, settings.get("health", True), True)
+            if st.button("Disconnect calendar"):
+                store.patch(calendar_settings={})
+                S.calendar_attempt = False
+                st.rerun()
+        with st.form("feed", clear_on_submit=True):
+            file = st.file_uploader("iCalendar file", type=["ics"])
+            url = st.text_input("Or enter a private calendar link", type="password")
+            health = st.checkbox("Health events only", True)
+            remember = st.checkbox("Save this private link and refresh automatically")
+            st.caption(
+                "Refresh runs on opening this page when the last sync is over an hour old. A saved link can access your calendar. Recurring series import the first event only."
+            )
+            if st.form_submit_button("Import calendar"):
+                if not file and not url.strip():
+                    raise Notice("Choose a calendar first.")
+                sync(store, url.strip(), health, remember, file)
     past = st.checkbox("Include past dates")
     rows = [
         r
@@ -215,3 +236,48 @@ def page(store):
                 if st.button("Confirm", key=r["id"]):
                     store.edit("appointments", r["id"])
                     st.rerun()
+
+
+def due(config, stamp):
+    if not config.get("auto_sync", True) or not config.get("ics_url"):
+        return False
+    try:
+        last = datetime.fromisoformat(config["last_sync_at"])
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=stamp.tzinfo)
+        return (stamp - last).total_seconds() >= 3600
+    except (KeyError, ValueError, TypeError):
+        return True
+
+
+def sync(store, url, health, remember, file=None):
+    try:
+        events = import_events(
+            file.getvalue() if file else fetch(url), now().tzinfo, health
+        )
+
+        def build(p):
+            patch = {"appointments": merge_events(p.get("appointments", []), events)}
+            if remember and not file:
+                previous = p.get("calendar_settings") or {}
+                auto = (
+                    previous.get("auto_sync", True)
+                    if previous.get("ics_url") == url
+                    else True
+                )
+                patch["calendar_settings"] = dict(
+                    ics_url=url,
+                    auto_sync=auto,
+                    health=health,
+                    last_sync_at=now().isoformat(),
+                )
+            return patch
+
+        store.update(build)
+    except Exception:
+        st.warning(
+            "Could not refresh the calendar. Saved appointments are unchanged. Check the feed or use an ICS file."
+        )
+        return
+    S.calendar_attempt = False
+    go("appointments", flash=f"Processed {len(events)} calendar events.")

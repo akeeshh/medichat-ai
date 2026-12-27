@@ -104,3 +104,30 @@ def exports(title, sections, key):
 def text(value):
     # Prevent external image requests from model replies, imported files and chat history.
     st.text(str(value or ""))
+
+
+def urgency(result):
+    if not result:
+        return
+    from triage import describe
+
+    display = (
+        st.error
+        if result["tier"] == 1
+        else st.warning
+        if result["tier"] <= 3
+        else st.info
+    )
+    display(describe(result))
+    st.caption(
+        "Rule-based estimate · 1 is most urgent. It can miss serious illness. Seek help if worried or worsening."
+    )
+
+
+def drug_notice(items):
+    if items:
+        st.warning(
+            "Possible medicine concern. Review with a pharmacist before making changes. This check is incomplete."
+        )
+        for item in items:
+            text(item)

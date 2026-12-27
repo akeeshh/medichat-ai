@@ -210,7 +210,16 @@ class Store:
         self.update(lambda _: fields)
 
     def edit(self, collection, key, item=None):
-        self.update(lambda p: {collection: modify(p.get(collection, []), key, item)})
+        def edit_row(profile):
+            patch = {collection: modify(profile.get(collection, []), key, item)}
+            # A manual replacement supersedes its original chat-derived detail.
+            facts = profile.get("automatic_facts", [])
+            keep = [f for f in facts if f["id"] != key or f["kind"] != collection]
+            if len(keep) != len(facts):
+                patch["automatic_facts"] = keep
+            return patch
+
+        self.update(edit_row)
 
     def entries(self, kind):
         if self.ref is None:
@@ -283,3 +292,44 @@ class Store:
                 for kind in ("records", "conversations")
             },
         }
+
+    def save_exchange(self, thread, item, attachment, build):
+        """Commit the profile, attachment and conversation together, even on retries."""
+        if self.ref is None:
+            patch, updated = build(deepcopy(self.profile))
+            if attachment:
+                self.write("records", attachment["id"], attachment)
+            self.write("conversations", thread, updated)
+            self.profile.update(patch)
+            return updated
+        target = self.ref.collection("conversations").document(thread)
+
+        @firestore.transactional
+        def commit(tx):
+            profile = self.ref.get(transaction=tx).to_dict()
+            old = target.get(transaction=tx).to_dict() or {}
+            if not profile:
+                raise Notice("Profile unavailable.")
+            if old.get("last_exchange") == item["last_exchange"]:
+                return {}, old
+            if (
+                old.get("message_count", len(old.get("messages", [])))
+                != len(item["messages"]) - 2
+            ):
+                raise Notice(
+                    "The conversation changed elsewhere. Reopen it before continuing."
+                )
+            patch, updated = build(profile)
+            if patch:
+                tx.update(self.ref, patch)
+            if attachment:
+                tx.set(
+                    self.ref.collection("records").document(attachment["id"]),
+                    attachment,
+                )
+            tx.set(target, updated, merge=True)
+            return patch, updated
+
+        patch, updated = commit(self.db.transaction())
+        self.profile.update(patch)
+        return updated

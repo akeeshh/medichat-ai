@@ -7,6 +7,7 @@ import streamlit as st
 from firebase_admin import firestore
 
 import clients
+import memory as memories
 from database import Notice, account_id, authenticate
 from ui import LANGUAGES, S, go, heading, reset, text
 
@@ -59,6 +60,41 @@ def settings(store):
                     uid = authenticate(store.db, email, pin, register, name)
                     reset(uid=uid, email=email.strip().lower())
     profile = store.profile
+    st.subheader("Automatic memory")
+    active = profile.get("auto_memory", True)
+    if (
+        st.toggle(
+            "Remember and recall health details from chat", active, key="profile_memory"
+        )
+        != active
+    ):
+        store.patch(auto_memory=not active)
+        st.rerun()
+    st.caption(
+        "Chat details are self-reported and may be wrong. Pausing stops automatic saving and recall. Clearing memories leaves the original messages in Conversations."
+    )
+    facts = list(memories.active(profile))
+    if facts:
+        for f in reversed(facts):
+            text(
+                f["at"][:10]
+                + " · "
+                + f["kind"].title()
+                + " · "
+                + f["value"]
+                + " "
+                + f.get("date", "")
+            )
+            if st.button("Forget", key="forget" + f["id"]):
+                store.update(lambda p: memories.forget(p, [f["id"]]))
+                st.rerun()
+        with st.popover("Clear automatic memories"):
+            if st.button("Confirm removal of all automatic memories"):
+                store.update(lambda p: memories.forget(p, {f["id"] for f in facts}))
+                st.rerun()
+    else:
+        st.caption("No automatic memories saved.")
+    st.subheader("Your profile")
     with st.form("profile"):
         name = st.text_input("Preferred name", profile.get("name", ""), max_chars=60)
         lang = profile.get("language", "English")
@@ -68,7 +104,7 @@ def settings(store):
             index=LANGUAGES.index(lang) if lang in LANGUAGES else 0,
         )
         st.caption(
-            "Saved context is shared with chat only when personalisation is enabled."
+            "Full profile sharing uses the separate personalisation control in chat."
         )
         memory = profile.get("patient_memory", {}) or {}
         values = {}
@@ -83,11 +119,19 @@ def settings(store):
                 if v.strip()
             ]
         if st.form_submit_button("Save profile", type="primary"):
-            store.patch(
-                name=name.strip(),
-                language=language,
-                patient_memory={**memory, **values},
-            )
+
+            def save(p):
+                updated = {**(p.get("patient_memory") or {}), **values}
+                return dict(
+                    name=name.strip(),
+                    language=language,
+                    patient_memory=updated,
+                    automatic_facts=list(
+                        memories.active({**p, "patient_memory": updated})
+                    ),
+                )
+
+            store.update(save)
             go("settings", flash="Profile saved.")
     st.subheader("Connection status")
     st.caption("AI providers · " + (", ".join(clients.providers()) or "Offline"))
@@ -101,9 +145,12 @@ def privacy(store):
         "Guest data is temporary. Signing in, refreshing or ending the session can clear it. Signed-in profiles, notes, messages and saved reports are stored in Firestore. A refresh requires signing in again."
     )
     st.write(
-        "AI requests may include sensitive health information. A request may go to another configured provider if the first fails. A second opinion sends the request and reply to another provider. Review provider policies before sending personal information."
+        "AI requests may include sensitive health information. A request may go to another configured provider if the first fails. AI review can send your question, context, files and draft reply to another provider or a separate model. Review provider policies before sending personal information."
     )
-    st.caption("Connected providers · " + (", ".join(clients.providers()) or "None"))
+    st.write(
+        "Auto memory starts on. It saves selected self-reported details and includes them in later chats. Pause it or forget details in Profile & settings. Deleting a chat does not delete saved facts, and forgetting a fact leaves the original chat intact. Optional personalisation can still include profile details and past questions."
+    )
+    st.caption("Configured providers · " + (", ".join(clients.providers()) or "None"))
     st.write(
         "Emergency checks use limited English phrases and may miss symptoms. Never rely on the app for urgent help."
     )

@@ -1,5 +1,6 @@
 """Provider fallback. A failed or partial answer never becomes chat history."""
 
+import json
 import re
 from base64 import b64encode
 
@@ -115,6 +116,30 @@ def complete(name, system, query, image, *, review_model=None):
     )
 
 
+def reviewed(response, note, label):
+    """Replace a disputed draft only if a complete revision is returned."""
+    try:
+        report = json.loads(re.sub(r"^```(?:json)?|```$", "", note.strip(), flags=re.I))
+        verdict = report["verdict"]
+        reason = report["reason"].strip()
+        if not reason or verdict not in ("agree", "correct", "escalate"):
+            raise ValueError
+        if verdict != "agree":
+            replacement = report["answer"].strip()
+            if not replacement:
+                raise ValueError
+            response["content"] = replacement
+        response["verdict"] = verdict
+        response["verify_text"] = label + " · " + reason
+    except (ValueError, KeyError, TypeError, AttributeError):
+        response["verdict"] = "unstructured"
+        response["verify_text"] = (
+            label
+            + " · The review could not be verified. Check the original reply with a clinician."
+        )
+    return response
+
+
 def ask(query, language="English", image=None, review=False, task=""):
     system = SYSTEM + "\n" + task + "\nReply in " + language + "."
     offered = providers()
@@ -133,7 +158,10 @@ def ask(query, language="English", image=None, review=False, task=""):
         )
     response = dict(role="assistant", content=answer, engine=provider)
     if review:
-        response["verify_text"] = "Second opinion unavailable."
+        response.update(
+            verdict="unavailable",
+            verify_text="No reviewer responded. This is the first AI response only.",
+        )
         for other in offered:
             if other == provider:
                 continue
@@ -145,7 +173,9 @@ def ask(query, language="English", image=None, review=False, task=""):
                     image,
                 )
                 if note:
-                    response["verify_text"] = other + " · " + note
+                    reviewed(
+                        response, note, "Claude" if other == "Anthropic" else other
+                    )
                     break
             except Exception:
                 continue
@@ -170,9 +200,10 @@ def ask(query, language="English", image=None, review=False, task=""):
                 except Exception:
                     note = ""
                 if note:
-                    response["verify_text"] = (
-                        f"OpenAI · {alternate} · same provider, separate model\n{note}"
-                    )
+                    label = f"OpenAI · {alternate} · same provider, separate model"
+                    if "Anthropic" in offered:
+                        label = "Claude unavailable. " + label
+                    reviewed(response, note, label)
     return response
 
 
